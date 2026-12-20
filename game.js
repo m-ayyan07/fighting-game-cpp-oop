@@ -8,14 +8,28 @@ const fighters = [
   { name: "SUB-ZERO", prefix: "Sub_Zero", color: "#67e4d8" }
 ];
 
+const modes = [
+  { name: "ARCADE DUEL", detail: "Best of 3 rounds", type: "arcade" },
+  { name: "TIME ATTACK", detail: "60 seconds - highest health wins", type: "time" },
+  { name: "TRAINING", detail: "Unlimited practice - no knockout", type: "training" }
+];
+
 const keys = new Set();
 let state = "menu";
 let menuIndex = 0;
+let modeIndex = 0;
 let p1Selection = 0;
 let p2Selection = 1;
 let winner = 0;
 let paused = false;
 let lastTime = performance.now();
+let p1Wins = 0;
+let p2Wins = 0;
+let roundOver = false;
+let roundTime = 60;
+let mute = false;
+let p1 = null;
+let p2 = null;
 
 const imageCache = new Map();
 function loadImage(path) {
@@ -33,11 +47,36 @@ function fighterSprite(fighter, action, frame = 0) {
     idle: `${prefix}_standing_${frame % 2}`,
     walk: `${prefix}_walk_${frame % 4}`,
     attack: `${prefix}_attack_${frame % 4}`,
+    heavy: `${prefix}_attack_${(frame + 1) % 4}`,
+    special: `${prefix}_attack_${(frame + 2) % 4}`,
     hit: `${prefix}_get_hit_${frame % 4}`,
     jump: `${prefix}_jump_${frame % 2}`,
     win: `${prefix}_wins`
   };
   return loadImage(`web-assets/sprites/${names[action]}.png`);
+}
+
+const menuBg = loadImage("web-assets/backgrounds/menu_background.jpg");
+const arenaBg = loadImage("web-assets/backgrounds/mkbattleground.png");
+
+const audio = {
+  menu: new Audio("web-assets/audio/Menu_moving_effect.wav"),
+  hit: new Audio("web-assets/audio/Kratos_get_hit_sound_effect.wav"),
+  kratosAttack: new Audio("web-assets/audio/Kratos_attack_sound_effect.wav"),
+  subAttack: new Audio("web-assets/audio/Sub_Zero_attack_sound_effect.wav"),
+  jump: new Audio("web-assets/audio/Kratos_jumping_sound_effect.wav"),
+  round: new Audio("web-assets/audio/Round_1_sound_effect.wav"),
+  win: new Audio("web-assets/audio/Kratos_wins_sound_effect.wav")
+};
+
+function playSound(name, volume = 0.6) {
+  if (mute) return;
+  const source = audio[name];
+  if (!source) return;
+  source.pause();
+  source.currentTime = 0;
+  source.volume = volume;
+  source.play().catch(() => {});
 }
 
 class Fighter {
@@ -47,6 +86,7 @@ class Fighter {
     this.x = player === 1 ? 250 : 930;
     this.y = 480;
     this.health = 100;
+    this.energy = 50;
     this.velocityY = 0;
     this.grounded = true;
     this.facing = player === 1 ? 1 : -1;
@@ -62,12 +102,13 @@ class Fighter {
   }
 
   get attackBounds() {
-    if (this.action !== "attack") return null;
+    if (!["attack", "heavy", "special"].includes(this.action)) return null;
+    const range = this.action === "special" ? 190 : this.action === "heavy" ? 145 : 110;
     return {
-      x: this.facing > 0 ? this.x + 20 : this.x - 130,
-      y: this.y - 145,
-      w: 110,
-      h: 95
+      x: this.facing > 0 ? this.x + 10 : this.x - range,
+      y: this.y - 155,
+      w: range,
+      h: 105
     };
   }
 
@@ -76,6 +117,7 @@ class Fighter {
     this.cooldown = Math.max(0, this.cooldown - dt);
     this.hitTime = Math.max(0, this.hitTime - dt);
     this.attackTime = Math.max(0, this.attackTime - dt);
+    this.energy = Math.min(100, this.energy + dt * 8);
     if (this.attackTime <= 0) this.action = this.hitTime > 0 ? "hit" : "idle";
 
     if (!this.grounded) {
@@ -92,8 +134,11 @@ class Fighter {
       const left = this.player === 1 ? keys.has("KeyA") : keys.has("ArrowLeft");
       const right = this.player === 1 ? keys.has("KeyD") : keys.has("ArrowRight");
       const jump = this.player === 1 ? keys.has("KeyW") : keys.has("ArrowUp");
-      const attack = this.player === 1 ? keys.has("KeyF") : keys.has("Slash");
+      const light = this.player === 1 ? keys.has("KeyF") : keys.has("Slash");
+      const heavy = this.player === 1 ? keys.has("KeyG") : keys.has("KeyK");
+      const special = this.player === 1 ? keys.has("KeyH") : keys.has("KeyL");
 
+      this.action = "idle";
       if (left) {
         this.x -= 360 * dt;
         this.facing = -1;
@@ -110,59 +155,71 @@ class Fighter {
         this.grounded = false;
         this.velocityY = -650;
         this.action = "jump";
+        playSound("jump", 0.45);
       }
-      if (attack && this.cooldown <= 0) {
-        this.action = "attack";
-        this.attackTime = 0.42;
-        this.cooldown = 0.65;
+      if (light && this.cooldown <= 0) this.startAttack("attack", 0.42, 0.65);
+      if (heavy && this.cooldown <= 0) this.startAttack("heavy", 0.58, 0.95);
+      if (special && this.cooldown <= 0 && this.energy >= 50) {
+        this.energy -= 50;
+        this.startAttack("special", 0.72, 1.05);
       }
     }
   }
 
-  takeHit(fromLeft) {
-    if (this.hitTime > 0) return;
-    this.health = Math.max(0, this.health - 12);
+  startAttack(action, duration, cooldown) {
+    this.action = action;
+    this.attackTime = duration;
+    this.cooldown = cooldown;
+    playSound(this.info.prefix === "kratos" ? "kratosAttack" : "subAttack", action === "special" ? 0.85 : 0.65);
+  }
+
+  takeHit(fromLeft, damage) {
+    if (this.hitTime > 0 || modes[modeIndex].type === "training") {
+      if (modes[modeIndex].type === "training") this.hitTime = 0.18;
+      return;
+    }
+    this.health = Math.max(0, this.health - damage);
+    this.energy = Math.min(100, this.energy + 12);
     this.hitTime = 0.28;
     this.action = "hit";
     this.x += fromLeft ? 22 : -22;
+    playSound("hit", 0.7);
   }
 
   reset() {
     this.x = this.player === 1 ? 250 : 930;
     this.y = 480;
     this.health = 100;
+    this.energy = 50;
     this.velocityY = 0;
     this.grounded = true;
     this.action = "idle";
+    this.hitTime = 0;
   }
 
   draw() {
     const frame = Math.floor(this.frameTime * 8);
-    let image = fighterSprite(this.info, this.action, frame);
+    const image = fighterSprite(this.info, this.action, frame);
     if (!image.complete || image.naturalWidth === 0) return;
     ctx.save();
     ctx.translate(this.x, this.y);
     if (this.facing < 0) ctx.scale(-1, 1);
-    const scale = 2.5;
-    ctx.drawImage(image, -image.width * scale / 2, -image.height * scale, image.width * scale, image.height * scale);
+    const bob = this.action === "idle" ? Math.sin(this.frameTime * 3) * 3 : 0;
+    const scale = this.action === "hit" ? 2.35 : 2.5;
+    ctx.drawImage(image, -image.width * scale / 2, -image.height * scale + bob, image.width * scale, image.height * scale);
     ctx.restore();
   }
 }
 
-let p1 = null;
-let p2 = null;
-
 function intersects(a, b) {
-  return a && b &&
-    a.x < b.x + b.w && a.x + a.w > b.x &&
-    a.y < b.y + b.h && a.y + a.h > b.y;
+  return a && b && a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
 function text(str, x, y, size = 30, color = "#fff", align = "left") {
   ctx.save();
-  ctx.font = `700 ${size}px Arial`;
+  ctx.font = `800 ${size}px Arial`;
   ctx.textAlign = align;
-  ctx.fillStyle = "rgba(0,0,0,.55)";
+  ctx.fillStyle = "rgba(0,0,0,.6)";
   ctx.fillText(str, x + 3, y + 3);
   ctx.fillStyle = color;
   ctx.fillText(str, x, y);
@@ -181,46 +238,59 @@ function roundRect(x, y, w, h, r, fill, stroke) {
   }
 }
 
-const menuBg = loadImage("web-assets/backgrounds/menu_background.jpg");
-const arenaBg = loadImage("web-assets/backgrounds/mkbattleground.png");
-
 function drawMenu() {
   if (menuBg.complete) ctx.drawImage(menuBg, 0, 0, 1280, 720);
   ctx.fillStyle = "rgba(5,7,12,.72)";
   ctx.fillRect(0, 0, 1280, 720);
-  text("FIGHTER ARENA", 640, 150, 72, "#ffb83e", "center");
-  const items = ["LOCAL 2-PLAYER", "QUICK MATCH", "QUIT"];
-  items.forEach((item, i) => {
+
+  const glow = 0.78 + Math.sin(performance.now() / 500) * 0.12;
+  ctx.save();
+  ctx.shadowColor = "#ffb83e";
+  ctx.shadowBlur = 28 * glow;
+  text("FIGHTER ARENA", 640, 132, 68, "#ffb83e", "center");
+  ctx.restore();
+  text("COMBAT LEGENDS", 640, 176, 16, "#77d0ff", "center");
+
+  modes.forEach((mode, i) => {
+    const y = 260 + i * 92;
     const active = i === menuIndex;
-    if (active) roundRect(430, 280 + i * 78, 420, 58, 12, "rgba(255,184,62,.18)", "#ffb83e");
-    text(item, 640, 320 + i * 78, 30, active ? "#ffd267" : "#d8d8d8", "center");
+    if (active) roundRect(390, y - 46, 500, 74, 14, "rgba(255,184,62,.16)", "#ffb83e");
+    text(mode.name, 640, y - 12, 29, active ? "#ffd267" : "#e1e1e1", "center");
+    text(mode.detail, 640, y + 22, 15, active ? "#fff" : "#999", "center");
   });
-  text("W / S OR ARROW KEYS  •  ENTER", 640, 655, 20, "#aaa", "center");
+  text("W / S OR ↑ / ↓  •  ENTER", 640, 620, 20, "#aaa", "center");
+  text(mute ? "SOUND: OFF  [M]" : "SOUND: ON  [M]", 1180, 680, 16, "#777", "right");
 }
 
 function drawSelect() {
   ctx.fillStyle = "#10131d";
   ctx.fillRect(0, 0, 1280, 720);
-  text("CHOOSE YOUR FIGHTER", 640, 80, 46, "#ffb83e", "center");
+  const gradient = ctx.createLinearGradient(0, 0, 1280, 720);
+  gradient.addColorStop(0, "rgba(55,112,170,.12)");
+  gradient.addColorStop(0.5, "rgba(0,0,0,0)");
+  gradient.addColorStop(1, "rgba(40,170,150,.10)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 1280, 720);
+  text("CHOOSE YOUR FIGHTER", 640, 70, 44, "#ffb83e", "center");
+  text(modes[modeIndex].name, 640, 108, 17, "#8bbbd8", "center");
 
   fighters.forEach((fighter, i) => {
     const x = i === 0 ? 180 : 700;
-    roundRect(x, 170, 400, 430, 18,
-      i === p1Selection ? "rgba(65,155,245,.22)" : "rgba(255,255,255,.06)",
-      i === p1Selection ? "#55b7ff" : i === p2Selection ? "#67e4d8" : "#555");
-
-    const preview = fighterSprite(fighter, "idle", 0);
-    if (preview.complete) ctx.drawImage(preview, x + 65, 220, preview.width * 3.2, preview.height * 3.2);
-    text(fighter.name, x + 200, 530, 34, fighter.color, "center");
+    const p1Active = i === p1Selection;
+    const p2Active = i === p2Selection;
+    roundRect(x, 150, 400, 460, 18,
+      p1Active ? "rgba(65,155,245,.22)" : p2Active ? "rgba(55,210,190,.16)" : "rgba(255,255,255,.05)",
+      p1Active ? "#55b7ff" : p2Active ? "#67e4d8" : "#555");
+    const preview = fighterSprite(fighter, "idle", Math.floor(performance.now() / 300));
+    if (preview.complete) ctx.drawImage(preview, x + 85, 210, preview.width * 3.2, preview.height * 3.2);
+    text(fighter.name, x + 200, 550, 32, fighter.color, "center");
+    if (p1Active) roundRect(x + 40, 575, 145, 28, 8, "#55b7ff");
+    if (p1Active) text("P1", x + 112, 596, 16, "#07101a", "center");
+    if (p2Active) roundRect(x + 215, 575, 145, 28, 8, "#67e4d8");
+    if (p2Active) text("P2", x + 287, 596, 16, "#07101a", "center");
   });
-
-  text(`P1: ${fighters[p1Selection].name}`, 260, 130, 22, "#55b7ff", "center");
-  text(`P2: ${fighters[p2Selection].name}`, 1020, 130, 22, "#67e4d8", "center");
-  text("P1: A / D  •  P2: ← / →  •  ENTER TO FIGHT", 640, 670, 22, "#ddd", "center");
+  text("A / D  P1  •  ← / →  P2  •  ENTER TO FIGHT", 640, 675, 20, "#ddd", "center");
 }
-
-let p1Wins = 0;
-let p2Wins = 0;
 
 function startMatch() {
   p1 = new Fighter(1, p1Selection);
@@ -228,16 +298,23 @@ function startMatch() {
   p1Wins = 0;
   p2Wins = 0;
   winner = 0;
+  roundOver = false;
+  roundTime = 60;
   state = "fight";
+  playSound("round", 0.7);
 }
 
 function drawHealth() {
   for (const [player, fighter, x, color] of [[1, p1, 40, "#55b7ff"], [2, p2, 860, "#ff7070"]]) {
     roundRect(x, 44, 380, 28, 8, "rgba(0,0,0,.72)");
     roundRect(x + 4, 48, 372 * fighter.health / 100, 20, 5, color);
-    text(`P${player}`, x, 96, 20, color);
+    roundRect(x, 82, 180, 8, 4, "rgba(0,0,0,.65)");
+    roundRect(x, 82, 180 * fighter.energy / 100, 8, 4, "#ffd267");
+    text(`P${player}`, x, 118, 19, color);
   }
   text(`${p1Wins}  -  ${p2Wins}`, 640, 74, 30, "#fff", "center");
+  if (modes[modeIndex].type === "time")
+    text(String(Math.ceil(roundTime)).padStart(2, "0"), 640, 118, 28, "#ffd267", "center");
 }
 
 function drawFight() {
@@ -248,13 +325,17 @@ function drawFight() {
   p1.draw();
   p2.draw();
 
-  if (paused) {
-    ctx.fillStyle = "rgba(0,0,0,.78)";
+  if (roundOver) {
+    ctx.fillStyle = "rgba(0,0,0,.28)";
     ctx.fillRect(0, 0, 1280, 720);
-    text("PAUSED", 640, 250, 62, "#ffb83e", "center");
-    text("ESC - RESUME", 640, 330, 28, "#fff", "center");
-    text("P1: A D MOVE • W JUMP • F ATTACK", 640, 420, 22, "#ccc", "center");
-    text("P2: ← → MOVE • ↑ JUMP • / ATTACK", 640, 460, 22, "#ccc", "center");
+  }
+  if (paused) {
+    ctx.fillStyle = "rgba(0,0,0,.82)";
+    ctx.fillRect(0, 0, 1280, 720);
+    text("PAUSED", 640, 210, 62, "#ffb83e", "center");
+    text("ESC - RESUME", 640, 290, 28, "#fff", "center");
+    text("P1: A D MOVE • W JUMP • F LIGHT • G HEAVY • H SPECIAL", 640, 380, 18, "#ccc", "center");
+    text("P2: ← → MOVE • ↑ JUMP • / LIGHT • K HEAVY • L SPECIAL", 640, 420, 18, "#ccc", "center");
   }
 }
 
@@ -269,33 +350,56 @@ function drawGameOver() {
 
 function saveMatch() {
   const history = JSON.parse(localStorage.getItem("fighterArenaHistory") || "[]");
-  history.unshift({ winner, date: new Date().toISOString() });
+  history.unshift({ winner, mode: modes[modeIndex].name, date: new Date().toISOString() });
   localStorage.setItem("fighterArenaHistory", JSON.stringify(history.slice(0, 20)));
 }
 
 function update(dt) {
-  if (state === "fight" && p1 && p2 && !paused) {
-    p1.update(dt);
-    p2.update(dt);
+  if (state !== "fight" || !p1 || !p2 || paused) return;
+  p1.update(dt);
+  p2.update(dt);
 
-    if (intersects(p1.attackBounds, p2.bounds) && p1.cooldown > 0.58)
-      p2.takeHit(p1.x < p2.x);
-    if (intersects(p2.attackBounds, p1.bounds) && p2.cooldown > 0.58)
-      p1.takeHit(p2.x < p1.x);
+  if (modes[modeIndex].type === "time") roundTime = Math.max(0, roundTime - dt);
 
-    if (p1.health <= 0 || p2.health <= 0) {
-      winner = p1.health <= 0 ? 2 : 1;
+  const hit = (attacker, defender) => {
+    if (!intersects(attacker.attackBounds, defender.bounds)) return;
+    if (attacker.cooldown > 0.58) return;
+    const damage = attacker.action === "special" ? 22 : attacker.action === "heavy" ? 16 : 12;
+    defender.takeHit(attacker.x < defender.x, damage);
+  };
+  hit(p1, p2);
+  hit(p2, p1);
+
+  if (roundOver) return;
+  let winnerNow = 0;
+  if (modes[modeIndex].type !== "training") {
+    if (p1.health <= 0) winnerNow = 2;
+    if (p2.health <= 0) winnerNow = 1;
+    if (modes[modeIndex].type === "time" && roundTime <= 0)
+      winnerNow = p1.health === p2.health ? 0 : p1.health > p2.health ? 1 : 2;
+  }
+
+  if (winnerNow) {
+    roundOver = true;
+    winner = winnerNow;
+    if (modes[modeIndex].type === "arcade") {
       if (winner === 1) p1Wins++; else p2Wins++;
-
       if (p1Wins >= 2 || p2Wins >= 2) {
         saveMatch();
-        state = "gameover";
+        playSound("win", 0.8);
+        setTimeout(() => { state = "gameover"; }, 900);
       } else {
         setTimeout(() => {
           p1.reset();
           p2.reset();
-        }, 700);
+          roundOver = false;
+          roundTime = 60;
+        }, 1000);
       }
+    } else {
+      saveMatch();
+      playSound("win", 0.8);
+      setTimeout(() => { state = "gameover"; }, 900);
     }
   }
 }
@@ -320,13 +424,15 @@ window.addEventListener("keydown", (event) => {
   keys.add(event.code);
   if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(event.code))
     event.preventDefault();
+  if (event.code === "KeyM") mute = !mute;
 
   if (state === "menu") {
-    if (event.code === "ArrowUp" || event.code === "KeyW") menuIndex = (menuIndex + 2) % 3;
-    if (event.code === "ArrowDown" || event.code === "KeyS") menuIndex = (menuIndex + 1) % 3;
+    if (event.code === "ArrowUp" || event.code === "KeyW") menuIndex = (menuIndex + modes.length - 1) % modes.length;
+    if (event.code === "ArrowDown" || event.code === "KeyS") menuIndex = (menuIndex + 1) % modes.length;
     if (event.code === "Enter") {
-      if (menuIndex === 0 || menuIndex === 1) state = "select";
-      if (menuIndex === 2) window.close();
+      modeIndex = menuIndex;
+      state = "select";
+      playSound("menu", 0.55);
     }
   } else if (state === "select") {
     if (event.code === "KeyA") p1Selection = (p1Selection + 1) % 2;

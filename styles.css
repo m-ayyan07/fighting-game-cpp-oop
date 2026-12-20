@@ -16,6 +16,20 @@ body {
     radial-gradient(circle at 50% 20%, #252a3a 0, #11131a 48%, #08090d 100%);
 }
 
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(115deg, transparent 0 45%, rgba(255, 184, 62, .025) 50%, transparent 55%);
+  animation: arenaSweep 8s linear infinite;
+}
+
+@keyframes arenaSweep {
+  from { transform: translateX(-30%); }
+  to { transform: translateX(30%); }
+}
+
 .game-shell {
   width: min(100vw, calc(100vh * 16 / 9));
   aspect-ratio: 16 / 9;
