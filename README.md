@@ -30,10 +30,12 @@ A polished local two-player fighting game built with C++17, SFML 3, and CMake.
 |---|---|---|
 | Move | A / D | Left / Right |
 | Jump | W | Up |
-| Attack | F | / |
+| Light / Heavy / Special | F / G / H | / / K / L |
 | Pause | Esc | Esc |
 
-Use Up/Down and Enter in menus. In character selection, Player 1 uses A/D, Player 2 uses Left/Right, and Enter starts the match.
+Choose **Solo vs CPU** to fight the built-in opponent. The CPU tracks distance, approaches, attacks at range, uses specials when charged, and occasionally evades. It runs locally in the browser; it does not need an external AI service or API key.
+
+Use Up/Down and Enter in menus. In character selection, Player 1 uses A/D and Player 2 or the CPU fighter uses Left/Right. The pause menu provides resume, restart match, main menu, and exit options.
 
 ## Build
 

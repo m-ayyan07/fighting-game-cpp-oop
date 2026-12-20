@@ -33,7 +33,9 @@ let roundTime = 60;
 let mute = false;
 let volume = 70;
 let soloMode = false;
-let aiThinkTime = 0;
+let pauseIndex = 0;
+let exitReturnState = "menu";
+const FIXED_FRAME_MS = 1000 / 60;
 let p1 = null;
 let p2 = null;
 
@@ -124,6 +126,12 @@ class Fighter {
     this.hitTime = 0;
     this.cooldown = 0;
     this.frameTime = 0;
+    this.attackDuration = 0;
+    this.attackHasHit = false;
+    this.cpuMove = 0;
+    this.cpuNextDecision = 0;
+    this.cpuQueuedAttack = "";
+    this.cpuQueuedJump = false;
   }
 
   get bounds() {
@@ -131,7 +139,8 @@ class Fighter {
   }
 
   get attackBounds() {
-    if (!["attack", "heavy", "special"].includes(this.action)) return null;
+    if (!["attack", "heavy", "special"].includes(this.action) || this.attackHasHit) return null;
+    if (this.attackTime > this.attackDuration * 0.78 || this.attackTime < this.attackDuration * 0.18) return null;
     const range = this.action === "special" ? 190 : this.action === "heavy" ? 145 : 110;
     return {
       x: this.facing > 0 ? this.x + 10 : this.x - range,
@@ -143,6 +152,8 @@ class Fighter {
 
   update(dt) {
     this.frameTime += dt;
+    if (soloMode && this.opponent && this.attackTime <= 0)
+      this.facing = this.opponent.x >= this.x ? 1 : -1;
     this.cooldown = Math.max(0, this.cooldown - dt);
     this.hitTime = Math.max(0, this.hitTime - dt);
     this.attackTime = Math.max(0, this.attackTime - dt);
@@ -168,25 +179,13 @@ class Fighter {
       let special = this.player === 1 ? keys.has("KeyH") : keys.has("KeyL");
 
       if (soloMode && this.player === 2 && this.opponent) {
-        aiThinkTime -= dt;
-        const distance = this.x - this.opponent.x;
-        if (aiThinkTime <= 0) {
-          aiThinkTime = 0.15 + Math.random() * 0.25;
-          left = distance < -180;
-          right = distance > 180;
-          jump = Math.random() < 0.08;
-          const roll = Math.random();
-          light = Math.abs(distance) < 180 && roll < 0.45;
-          heavy = Math.abs(distance) < 150 && roll >= 0.45 && roll < 0.75;
-          special = Math.abs(distance) < 220 && this.energy >= 50 && roll >= 0.75;
-        } else {
-          left = false;
-          right = false;
-          jump = false;
-          light = false;
-          heavy = false;
-          special = false;
-        }
+        this.updateCpu(dt);
+        left = this.cpuMove < 0;
+        right = this.cpuMove > 0;
+        jump = this.cpuQueuedJump;
+        light = this.cpuQueuedAttack === "attack";
+        heavy = this.cpuQueuedAttack === "heavy";
+        special = this.cpuQueuedAttack === "special";
       }
 
       this.action = "idle";
@@ -207,12 +206,20 @@ class Fighter {
         this.velocityY = -650;
         this.action = "jump";
         playSound("jump", 0.45);
+        if (soloMode && this.player === 2) this.cpuQueuedJump = false;
       }
-      if (light && this.cooldown <= 0) this.startAttack("attack", 0.42, 0.65);
-      if (heavy && this.cooldown <= 0) this.startAttack("heavy", 0.58, 0.95);
+      if (light && this.cooldown <= 0) {
+        this.startAttack("attack", 0.42, 0.65);
+        this.cpuQueuedAttack = "";
+      }
+      if (heavy && this.cooldown <= 0) {
+        this.startAttack("heavy", 0.58, 0.95);
+        this.cpuQueuedAttack = "";
+      }
       if (special && this.cooldown <= 0 && this.energy >= 50) {
         this.energy -= 50;
         this.startAttack("special", 0.72, 1.05);
+        this.cpuQueuedAttack = "";
       }
     }
   }
@@ -220,8 +227,47 @@ class Fighter {
   startAttack(action, duration, cooldown) {
     this.action = action;
     this.attackTime = duration;
+    this.attackDuration = duration;
+    this.attackHasHit = false;
     this.cooldown = cooldown;
     playSound(this.info.prefix === "kratos" ? "kratosAttack" : "subAttack", action === "special" ? 0.85 : 0.65);
+  }
+
+  updateCpu(dt) {
+    const distanceToOpponent = this.opponent.x - this.x;
+    const distance = Math.abs(distanceToOpponent);
+    this.facing = distanceToOpponent >= 0 ? 1 : -1;
+    this.cpuNextDecision -= dt;
+
+    if (this.cpuNextDecision > 0) return;
+    this.cpuNextDecision = 0.16;
+    this.cpuQueuedAttack = "";
+    this.cpuQueuedJump = false;
+
+    if (distance > 155) {
+      this.cpuMove = distanceToOpponent > 0 ? 1 : -1;
+      return;
+    }
+
+    this.cpuMove = 0;
+    const opponentIsAttacking = ["attack", "heavy", "special"].includes(this.opponent.action);
+    if (opponentIsAttacking && distance < 145 && this.grounded && Math.random() < 0.28) {
+      this.cpuQueuedJump = true;
+      return;
+    }
+
+    if (this.cooldown > 0) {
+      if (distance < 85 && Math.random() < 0.3) this.cpuMove = distanceToOpponent > 0 ? -1 : 1;
+      return;
+    }
+
+    if (this.energy >= 50 && distance < 185 && Math.random() < 0.3) {
+      this.cpuQueuedAttack = "special";
+    } else if (distance < 130 && Math.random() < 0.58) {
+      this.cpuQueuedAttack = "heavy";
+    } else {
+      this.cpuQueuedAttack = "attack";
+    }
   }
 
   takeHit(fromLeft, damage) {
@@ -229,12 +275,17 @@ class Fighter {
       if (modes[modeIndex].type === "training") this.hitTime = 0.18;
       return;
     }
+
     this.health = Math.max(0, this.health - damage);
     this.energy = Math.min(100, this.energy + 12);
     this.hitTime = 0.28;
     this.action = "hit";
     this.x += fromLeft ? 22 : -22;
     playSound("hit", 0.7);
+  }
+
+  confirmAttackHit() {
+    this.attackHasHit = true;
   }
 
   reset() {
@@ -246,6 +297,11 @@ class Fighter {
     this.grounded = true;
     this.action = "idle";
     this.hitTime = 0;
+    this.attackHasHit = false;
+    this.cpuMove = 0;
+    this.cpuNextDecision = 0;
+    this.cpuQueuedAttack = "";
+    this.cpuQueuedJump = false;
   }
 
   draw() {
@@ -322,25 +378,38 @@ function drawSelect() {
   gradient.addColorStop(1, "rgba(40,170,150,.10)");
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, 1280, 720);
-  text("CHOOSE YOUR FIGHTER", 640, 70, 44, "#ffb83e", "center");
-  text(modes[modeIndex].name, 640, 108, 17, "#8bbbd8", "center");
+  text("CHOOSE YOUR FIGHTER", 640, 64, 42, "#ffb83e", "center");
+  text(modes[modeIndex].name, 640, 98, 17, "#8bbbd8", "center");
 
   fighters.forEach((fighter, i) => {
     const x = i === 0 ? 180 : 700;
     const p1Active = i === p1Selection;
     const p2Active = i === p2Selection;
+    const bothActive = p1Active && p2Active && !soloMode;
     roundRect(x, 150, 400, 460, 18,
-      p1Active ? "rgba(65,155,245,.22)" : p2Active ? "rgba(55,210,190,.16)" : "rgba(255,255,255,.05)",
-      p1Active ? "#55b7ff" : p2Active ? "#67e4d8" : "#555");
-    const preview = fighterSprite(fighter, "idle", Math.floor(performance.now() / 300));
-    if (preview.complete) ctx.drawImage(preview, x + 85, 210, preview.width * 3.2, preview.height * 3.2);
-    text(fighter.name, x + 200, 550, 32, fighter.color, "center");
-    if (p1Active) roundRect(x + 40, 575, 145, 28, 8, "#55b7ff");
-    if (p1Active) text("P1", x + 112, 596, 16, "#07101a", "center");
-    if (p2Active && !soloMode) roundRect(x + 215, 575, 145, 28, 8, "#67e4d8");
-    if (p2Active && !soloMode) text("P2", x + 287, 596, 16, "#07101a", "center");
+      p1Active ? "rgba(65,155,245,.18)" : p2Active ? "rgba(55,210,190,.16)" : "rgba(255,255,255,.04)",
+      bothActive ? "#f5cf76" : p1Active ? "#55b7ff" : p2Active ? "#67e4d8" : "#555");
+    const preview = fighterSprite(fighter, "idle", Math.floor(performance.now() / 350));
+    if (preview.complete && preview.naturalWidth > 0) {
+      ctx.save();
+      ctx.shadowColor = fighter.color;
+      ctx.shadowBlur = (p1Active || p2Active ? 22 : 0);
+      ctx.drawImage(preview, x + 90, 185, preview.width * 2.8, preview.height * 2.8);
+      ctx.restore();
+    }
+    text(fighter.name, x + 200, 520, 32, fighter.color, "center");
+    text(fighter.name === fighters[p1Selection].name ? "PLAYER 1 PICK" : "AVAILABLE", x + 200, 550, 14,
+      p1Active ? "#55b7ff" : "#777", "center");
+    if (p2Active && soloMode)
+      text("CPU OPPONENT", x + 200, 574, 14, "#ff9d67", "center");
+    else if (!soloMode)
+      text(fighter.name === fighters[p2Selection].name ? "PLAYER 2 PICK" : "AVAILABLE", x + 200, 574, 14,
+        p2Active ? "#67e4d8" : "#777", "center");
   });
-  text(soloMode ? "A / D MOVE • W JUMP • F/G/H ATTACK • ENTER" : "A / D  P1  •  ← / →  P2  •  ENTER TO FIGHT", 640, 675, 20, "#ddd", "center");
+  text(soloMode ? `YOU: ${fighters[p1Selection].name}     CPU: ${fighters[p2Selection].name}` :
+    `P1: ${fighters[p1Selection].name}     P2: ${fighters[p2Selection].name}`, 640, 628, 20, "#fff", "center");
+  text(soloMode ? "A / D SELECT YOU  •  ← / → SELECT CPU  •  ENTER TO FIGHT" :
+    "A / D SELECT P1  •  ← / → SELECT P2  •  ENTER TO FIGHT", 640, 672, 17, "#bbb", "center");
 }
 
 function startMatch() {
@@ -359,12 +428,12 @@ function startMatch() {
 }
 
 function drawHealth() {
-  for (const [player, fighter, x, color] of [[1, p1, 40, "#55b7ff"], [2, p2, 860, "#ff7070"]]) {
+  for (const [label, fighter, x, color] of [["P1", p1, 40, "#55b7ff"], [soloMode ? "CPU" : "P2", p2, 860, "#ff7070"]]) {
     roundRect(x, 44, 380, 28, 8, "rgba(0,0,0,.72)");
     roundRect(x + 4, 48, 372 * fighter.health / 100, 20, 5, color);
     roundRect(x, 82, 180, 8, 4, "rgba(0,0,0,.65)");
     roundRect(x, 82, 180 * fighter.energy / 100, 8, 4, "#ffd267");
-    text(`P${player}`, x, 118, 19, color);
+    text(label, x, 118, 19, color);
   }
   text(`${p1Wins}  -  ${p2Wins}`, 640, 74, 30, "#fff", "center");
   if (modes[modeIndex].type === "time")
@@ -386,10 +455,16 @@ function drawFight() {
   if (paused) {
     ctx.fillStyle = "rgba(0,0,0,.82)";
     ctx.fillRect(0, 0, 1280, 720);
-    text("PAUSED", 640, 210, 62, "#ffb83e", "center");
-    text("ESC - RESUME", 640, 290, 28, "#fff", "center");
-    text("P1: A D MOVE • W JUMP • F LIGHT • G HEAVY • H SPECIAL", 640, 380, 18, "#ccc", "center");
-    text("P2: ← → MOVE • ↑ JUMP • / LIGHT • K HEAVY • L SPECIAL", 640, 420, 18, "#ccc", "center");
+    text("PAUSED", 640, 165, 58, "#ffb83e", "center");
+    ["RESUME", "RESTART MATCH", "MAIN MENU", "EXIT GAME"].forEach((item, index) => {
+      const y = 235 + index * 52;
+      if (index === pauseIndex)
+        roundRect(450, y - 32, 380, 42, 10, "rgba(255,184,62,.16)", "#ffb83e");
+      text(item, 640, y, 22, index === pauseIndex ? "#ffd267" : "#ddd", "center");
+    });
+    text("↑ / ↓ SELECT  •  ENTER CONFIRM  •  ESC RESUME", 640, 475, 17, "#aaa", "center");
+    text("P1: A D MOVE • W JUMP • F LIGHT • G HEAVY • H SPECIAL", 640, 535, 16, "#ccc", "center");
+    text(soloMode ? "CPU FIGHTER" : "P2: ← → MOVE • ↑ JUMP • / LIGHT • K HEAVY • L SPECIAL", 640, 568, 16, "#ccc", "center");
   }
 }
 
@@ -440,9 +515,9 @@ function update(dt) {
 
   const hit = (attacker, defender) => {
     if (!intersects(attacker.attackBounds, defender.bounds)) return;
-    if (attacker.cooldown > 0.58) return;
     const damage = attacker.action === "special" ? 22 : attacker.action === "heavy" ? 16 : 12;
     defender.takeHit(attacker.x < defender.x, damage);
+    attacker.confirmAttackHit();
   };
   hit(p1, p2);
   hit(p2, p1);
@@ -459,7 +534,7 @@ function update(dt) {
   if (winnerNow) {
     roundOver = true;
     winner = winnerNow;
-    if (modes[modeIndex].type === "arcade") {
+    if (modes[modeIndex].type === "arcade" || modes[modeIndex].type === "solo") {
       if (winner === 1) p1Wins++; else p2Wins++;
       if (p1Wins >= 2 || p2Wins >= 2) {
         saveMatch();
@@ -497,7 +572,7 @@ function draw() {
 }
 
 function loop(now) {
-  if (now - lastTime < 16.5) {
+  if (now - lastTime < FIXED_FRAME_MS) {
     requestAnimationFrame(loop);
     return;
   }
@@ -524,7 +599,6 @@ window.addEventListener("keydown", (event) => {
       if (menuIndex < modes.length) {
         modeIndex = menuIndex;
         soloMode = modes[modeIndex].type === "solo";
-        if (soloMode) modeIndex = 0;
         state = "select";
         playSound("menu", 0.55);
       } else if (menuItems[menuIndex] === "SETTINGS") {
@@ -552,11 +626,13 @@ window.addEventListener("keydown", (event) => {
   } else if (state === "exit") {
     if (event.code === "Enter") {
       window.close();
+      Object.values(audio).forEach((source) => source.pause());
       document.body.innerHTML = '<main style="height:100vh;display:grid;place-items:center;background:#08090d;color:#fff;font:24px Arial">Fighter Arena closed</main>';
     }
     if (event.code === "Escape") {
-      state = "menu";
-      startMenuMusic();
+      state = exitReturnState;
+      if (state === "fight") paused = true;
+      else startMenuMusic();
     }
   } else if (state === "select") {
     if (event.code === "KeyA") p1Selection = (p1Selection + 1) % 2;
@@ -569,7 +645,34 @@ window.addEventListener("keydown", (event) => {
       startMenuMusic();
     }
   } else if (state === "fight") {
-    if (event.code === "Escape") paused = !paused;
+    if (paused) {
+      if (event.code === "Escape") paused = false;
+      if (event.code === "ArrowUp" || event.code === "KeyW")
+        pauseIndex = (pauseIndex + 3) % 4;
+      if (event.code === "ArrowDown" || event.code === "KeyS")
+        pauseIndex = (pauseIndex + 1) % 4;
+      if (event.code === "Enter") {
+        if (pauseIndex === 0) paused = false;
+        if (pauseIndex === 1) {
+          paused = false;
+          startMatch();
+        }
+        if (pauseIndex === 2) {
+          paused = false;
+          soloMode = false;
+          state = "menu";
+          startMenuMusic();
+        }
+        if (pauseIndex === 3) {
+          exitReturnState = "fight";
+          Object.values(audio).forEach((source) => source.pause());
+          state = "exit";
+        }
+      }
+    } else if (event.code === "Escape") {
+      paused = true;
+      pauseIndex = 0;
+    }
   } else if (state === "gameover") {
     if (event.code === "Enter") startMatch();
     if (event.code === "Escape") {
