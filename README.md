@@ -2,6 +2,8 @@
 
 ## Browser game (recommended)
 
+Play online: https://fighter-arena-web.vercel.app
+
 Open `index.html` directly, or run:
 
 ```bash
