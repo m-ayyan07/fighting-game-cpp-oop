@@ -2,7 +2,7 @@
 
 ## Browser game (recommended)
 
-Play online: https://fighter-arena-web.vercel.app
+Play online: https://fighter-arena-update.vercel.app
 
 Open `index.html` directly, or run:
 
