@@ -2,3 +2,4 @@ build/
 match-history.txt
 *.o
 *.exe
+.vercel

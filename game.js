@@ -11,8 +11,11 @@ const fighters = [
 const modes = [
   { name: "ARCADE DUEL", detail: "Best of 3 rounds", type: "arcade" },
   { name: "TIME ATTACK", detail: "60 seconds - highest health wins", type: "time" },
-  { name: "TRAINING", detail: "Unlimited practice - no knockout", type: "training" }
+  { name: "TRAINING", detail: "Unlimited practice - no knockout", type: "training" },
+  { name: "SOLO VS CPU", detail: "Fight an adaptive computer opponent", type: "solo" }
 ];
+
+const menuItems = [...modes.map((mode) => mode.name), "SETTINGS", "EXIT GAME"];
 
 const keys = new Set();
 let state = "menu";
@@ -28,6 +31,9 @@ let p2Wins = 0;
 let roundOver = false;
 let roundTime = 60;
 let mute = false;
+let volume = 70;
+let soloMode = false;
+let aiThinkTime = 0;
 let p1 = null;
 let p2 = null;
 
@@ -66,16 +72,39 @@ const audio = {
   subAttack: new Audio("web-assets/audio/Sub_Zero_attack_sound_effect.wav"),
   jump: new Audio("web-assets/audio/Kratos_jumping_sound_effect.wav"),
   round: new Audio("web-assets/audio/Round_1_sound_effect.wav"),
-  win: new Audio("web-assets/audio/Kratos_wins_sound_effect.wav")
+  win: new Audio("web-assets/audio/Kratos_wins_sound_effect.wav"),
+  music: new Audio("web-assets/audio/menu-music.mp3"),
+  battleMusic: new Audio("web-assets/audio/battle-music.mp3")
 };
 
-function playSound(name, volume = 0.6) {
+audio.music.loop = true;
+audio.battleMusic.loop = true;
+
+function applyMusicVolume() {
+  const level = mute ? 0 : volume / 100;
+  audio.music.volume = level * 0.55;
+  audio.battleMusic.volume = level * 0.5;
+}
+
+function startMenuMusic() {
+  applyMusicVolume();
+  audio.battleMusic.pause();
+  audio.music.play().catch(() => {});
+}
+
+function startBattleMusic() {
+  applyMusicVolume();
+  audio.music.pause();
+  audio.battleMusic.play().catch(() => {});
+}
+
+function playSound(name, level = 0.6) {
   if (mute) return;
   const source = audio[name];
   if (!source) return;
   source.pause();
   source.currentTime = 0;
-  source.volume = volume;
+  source.volume = mute ? 0 : level * (volume / 100);
   source.play().catch(() => {});
 }
 
@@ -131,12 +160,34 @@ class Fighter {
     }
 
     if (this.hitTime <= 0 && this.attackTime <= 0) {
-      const left = this.player === 1 ? keys.has("KeyA") : keys.has("ArrowLeft");
-      const right = this.player === 1 ? keys.has("KeyD") : keys.has("ArrowRight");
-      const jump = this.player === 1 ? keys.has("KeyW") : keys.has("ArrowUp");
-      const light = this.player === 1 ? keys.has("KeyF") : keys.has("Slash");
-      const heavy = this.player === 1 ? keys.has("KeyG") : keys.has("KeyK");
-      const special = this.player === 1 ? keys.has("KeyH") : keys.has("KeyL");
+      let left = this.player === 1 ? keys.has("KeyA") : keys.has("ArrowLeft");
+      let right = this.player === 1 ? keys.has("KeyD") : keys.has("ArrowRight");
+      let jump = this.player === 1 ? keys.has("KeyW") : keys.has("ArrowUp");
+      let light = this.player === 1 ? keys.has("KeyF") : keys.has("Slash");
+      let heavy = this.player === 1 ? keys.has("KeyG") : keys.has("KeyK");
+      let special = this.player === 1 ? keys.has("KeyH") : keys.has("KeyL");
+
+      if (soloMode && this.player === 2 && this.opponent) {
+        aiThinkTime -= dt;
+        const distance = this.x - this.opponent.x;
+        if (aiThinkTime <= 0) {
+          aiThinkTime = 0.15 + Math.random() * 0.25;
+          left = distance < -180;
+          right = distance > 180;
+          jump = Math.random() < 0.08;
+          const roll = Math.random();
+          light = Math.abs(distance) < 180 && roll < 0.45;
+          heavy = Math.abs(distance) < 150 && roll >= 0.45 && roll < 0.75;
+          special = Math.abs(distance) < 220 && this.energy >= 50 && roll >= 0.75;
+        } else {
+          left = false;
+          right = false;
+          jump = false;
+          light = false;
+          heavy = false;
+          special = false;
+        }
+      }
 
       this.action = "idle";
       if (left) {
@@ -251,12 +302,12 @@ function drawMenu() {
   ctx.restore();
   text("COMBAT LEGENDS", 640, 176, 16, "#77d0ff", "center");
 
-  modes.forEach((mode, i) => {
-    const y = 260 + i * 92;
+  menuItems.forEach((item, i) => {
+    const y = 220 + i * 55;
     const active = i === menuIndex;
     if (active) roundRect(390, y - 46, 500, 74, 14, "rgba(255,184,62,.16)", "#ffb83e");
-    text(mode.name, 640, y - 12, 29, active ? "#ffd267" : "#e1e1e1", "center");
-    text(mode.detail, 640, y + 22, 15, active ? "#fff" : "#999", "center");
+    text(item, 640, y - 12, item === "SETTINGS" || item === "EXIT GAME" ? 24 : 27, active ? "#ffd267" : "#e1e1e1", "center");
+    if (i < modes.length) text(modes[i].detail, 640, y + 20, 13, active ? "#fff" : "#999", "center");
   });
   text("W / S OR ↑ / ↓  •  ENTER", 640, 620, 20, "#aaa", "center");
   text(mute ? "SOUND: OFF  [M]" : "SOUND: ON  [M]", 1180, 680, 16, "#777", "right");
@@ -286,21 +337,24 @@ function drawSelect() {
     text(fighter.name, x + 200, 550, 32, fighter.color, "center");
     if (p1Active) roundRect(x + 40, 575, 145, 28, 8, "#55b7ff");
     if (p1Active) text("P1", x + 112, 596, 16, "#07101a", "center");
-    if (p2Active) roundRect(x + 215, 575, 145, 28, 8, "#67e4d8");
-    if (p2Active) text("P2", x + 287, 596, 16, "#07101a", "center");
+    if (p2Active && !soloMode) roundRect(x + 215, 575, 145, 28, 8, "#67e4d8");
+    if (p2Active && !soloMode) text("P2", x + 287, 596, 16, "#07101a", "center");
   });
-  text("A / D  P1  •  ← / →  P2  •  ENTER TO FIGHT", 640, 675, 20, "#ddd", "center");
+  text(soloMode ? "A / D MOVE • W JUMP • F/G/H ATTACK • ENTER" : "A / D  P1  •  ← / →  P2  •  ENTER TO FIGHT", 640, 675, 20, "#ddd", "center");
 }
 
 function startMatch() {
   p1 = new Fighter(1, p1Selection);
   p2 = new Fighter(2, p2Selection);
+  p2.opponent = p1;
+  p1.opponent = p2;
   p1Wins = 0;
   p2Wins = 0;
   winner = 0;
   roundOver = false;
   roundTime = 60;
   state = "fight";
+  startBattleMusic();
   playSound("round", 0.7);
 }
 
@@ -346,6 +400,29 @@ function drawGameOver() {
   text(`PLAYER ${winner} WINS`, 640, 310, 48, "#fff", "center");
   text("ENTER - REMATCH", 640, 430, 26, "#ffd267", "center");
   text("ESC - MAIN MENU", 640, 480, 24, "#bbb", "center");
+}
+
+let settingsIndex = 0;
+
+function drawSettings() {
+  ctx.fillStyle = "#0d1018";
+  ctx.fillRect(0, 0, 1280, 720);
+  text("SETTINGS", 640, 100, 52, "#ffb83e", "center");
+
+  const settings = [
+    `MASTER VOLUME: ${mute ? "MUTED" : volume + "%"}`,
+    "CONTROLS GUIDE",
+    "BACK"
+  ];
+  settings.forEach((item, i) => {
+    const y = 220 + i * 90;
+    if (i === settingsIndex) roundRect(390, y - 42, 500, 62, 12, "rgba(255,184,62,.16)", "#ffb83e");
+    text(item, 640, y, 27, i === settingsIndex ? "#ffd267" : "#ddd", "center");
+  });
+
+  text("W/S OR ARROWS: SELECT  •  A/D OR ←/→: CHANGE VOLUME  •  ENTER", 640, 560, 17, "#aaa", "center");
+  text("P1  A/D MOVE  W JUMP  F LIGHT  G HEAVY  H SPECIAL", 640, 620, 18, "#55b7ff", "center");
+  text("P2  ←/→ MOVE  ↑ JUMP  / LIGHT  K HEAVY  L SPECIAL", 640, 655, 18, "#67e4d8", "center");
 }
 
 function saveMatch() {
@@ -410,9 +487,20 @@ function draw() {
   else if (state === "select") drawSelect();
   else if (state === "fight") drawFight();
   else if (state === "gameover") drawGameOver();
+  else if (state === "settings") drawSettings();
+  else if (state === "exit") {
+    ctx.fillStyle = "#0b0d14";
+    ctx.fillRect(0, 0, 1280, 720);
+    text("EXIT FIGHTER ARENA?", 640, 280, 48, "#ffb83e", "center");
+    text("ENTER - EXIT  •  ESC - CANCEL", 640, 360, 24, "#ddd", "center");
+  }
 }
 
 function loop(now) {
+  if (now - lastTime < 16.5) {
+    requestAnimationFrame(loop);
+    return;
+  }
   const dt = Math.min((now - lastTime) / 1000, 0.05);
   lastTime = now;
   update(dt);
@@ -424,15 +512,51 @@ window.addEventListener("keydown", (event) => {
   keys.add(event.code);
   if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(event.code))
     event.preventDefault();
-  if (event.code === "KeyM") mute = !mute;
+  if (event.code === "KeyM") {
+    mute = !mute;
+    applyMusicVolume();
+  }
 
   if (state === "menu") {
-    if (event.code === "ArrowUp" || event.code === "KeyW") menuIndex = (menuIndex + modes.length - 1) % modes.length;
-    if (event.code === "ArrowDown" || event.code === "KeyS") menuIndex = (menuIndex + 1) % modes.length;
+    if (event.code === "ArrowUp" || event.code === "KeyW") menuIndex = (menuIndex + menuItems.length - 1) % menuItems.length;
+    if (event.code === "ArrowDown" || event.code === "KeyS") menuIndex = (menuIndex + 1) % menuItems.length;
     if (event.code === "Enter") {
-      modeIndex = menuIndex;
-      state = "select";
-      playSound("menu", 0.55);
+      if (menuIndex < modes.length) {
+        modeIndex = menuIndex;
+        soloMode = modes[modeIndex].type === "solo";
+        if (soloMode) modeIndex = 0;
+        state = "select";
+        playSound("menu", 0.55);
+      } else if (menuItems[menuIndex] === "SETTINGS") {
+        state = "settings";
+        playSound("menu", 0.55);
+      } else {
+        state = "exit";
+      }
+    }
+  } else if (state === "settings") {
+    if (event.code === "ArrowUp" || event.code === "KeyW") settingsIndex = (settingsIndex + 2) % 3;
+    if (event.code === "ArrowDown" || event.code === "KeyS") settingsIndex = (settingsIndex + 1) % 3;
+    if (settingsIndex === 0 && (event.code === "KeyA" || event.code === "ArrowLeft")) volume = Math.max(0, volume - 5);
+    if (settingsIndex === 0 && (event.code === "KeyD" || event.code === "ArrowRight")) volume = Math.min(100, volume + 5);
+    if (settingsIndex === 0 && event.code === "KeyM") mute = !mute;
+    applyMusicVolume();
+    if (event.code === "Enter" && settingsIndex === 2) {
+      state = "menu";
+      startMenuMusic();
+    }
+    if (event.code === "Escape") {
+      state = "menu";
+      startMenuMusic();
+    }
+  } else if (state === "exit") {
+    if (event.code === "Enter") {
+      window.close();
+      document.body.innerHTML = '<main style="height:100vh;display:grid;place-items:center;background:#08090d;color:#fff;font:24px Arial">Fighter Arena closed</main>';
+    }
+    if (event.code === "Escape") {
+      state = "menu";
+      startMenuMusic();
     }
   } else if (state === "select") {
     if (event.code === "KeyA") p1Selection = (p1Selection + 1) % 2;
@@ -440,14 +564,21 @@ window.addEventListener("keydown", (event) => {
     if (event.code === "ArrowLeft") p2Selection = (p2Selection + 1) % 2;
     if (event.code === "ArrowRight") p2Selection = (p2Selection + 1) % 2;
     if (event.code === "Enter") startMatch();
-    if (event.code === "Escape") state = "menu";
+    if (event.code === "Escape") {
+      state = "menu";
+      startMenuMusic();
+    }
   } else if (state === "fight") {
     if (event.code === "Escape") paused = !paused;
   } else if (state === "gameover") {
     if (event.code === "Enter") startMatch();
-    if (event.code === "Escape") state = "menu";
+    if (event.code === "Escape") {
+      state = "menu";
+      startMenuMusic();
+    }
   }
 });
 
 window.addEventListener("keyup", (event) => keys.delete(event.code));
+startMenuMusic();
 requestAnimationFrame(loop);
