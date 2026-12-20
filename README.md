@@ -1,5 +1,15 @@
 # Fighter Arena
 
+## Browser game (recommended)
+
+Open `index.html` directly, or run:
+
+```bash
+./run-game.sh
+```
+
+The browser version runs locally and can be deployed directly to Vercel.
+
 A polished local two-player fighting game built with C++17, SFML 3, and CMake.
 
 ## Features

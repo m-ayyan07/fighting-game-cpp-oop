@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Fighter Arena
+Comment=Play Fighter Arena
+Exec=/home/ayyan/Desktop/OOP-PROJECT/run-game.sh
+Icon=applications-games
+Terminal=false
+Type=Application
+Categories=Game;
