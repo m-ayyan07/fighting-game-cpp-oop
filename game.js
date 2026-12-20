@@ -29,15 +29,20 @@ let lastTime = performance.now();
 let p1Wins = 0;
 let p2Wins = 0;
 let roundOver = false;
+let roundOverTimer = 0;
 let roundTime = 60;
 let mute = false;
 let volume = 70;
 let soloMode = false;
 let pauseIndex = 0;
 let exitReturnState = "menu";
-const FIXED_FRAME_MS = 1000 / 60;
+const FIXED_STEP = 1 / 60;
+const MAX_FRAME_DELTA = 0.1;
 let p1 = null;
 let p2 = null;
+let hitEffects = [];
+let combatNotice = null;
+let accumulator = 0;
 
 const imageCache = new Map();
 function loadImage(path) {
@@ -271,17 +276,21 @@ class Fighter {
   }
 
   takeHit(fromLeft, damage) {
-    if (this.hitTime > 0 || modes[modeIndex].type === "training") {
-      if (modes[modeIndex].type === "training") this.hitTime = 0.18;
-      return;
+    if (this.hitTime > 0) return false;
+    if (modes[modeIndex].type === "training") {
+      this.hitTime = 0.18;
+      this.action = "hit";
+      playSound("hit", 0.7);
+      return true;
     }
 
     this.health = Math.max(0, this.health - damage);
     this.energy = Math.min(100, this.energy + 12);
     this.hitTime = 0.28;
     this.action = "hit";
-    this.x += fromLeft ? 22 : -22;
+    this.x = Math.max(100, Math.min(1180, this.x + (fromLeft ? 22 : -22)));
     playSound("hit", 0.7);
+    return true;
   }
 
   confirmAttackHit() {
@@ -296,8 +305,12 @@ class Fighter {
     this.velocityY = 0;
     this.grounded = true;
     this.action = "idle";
+    this.attackTime = 0;
+    this.attackDuration = 0;
+    this.cooldown = 0;
     this.hitTime = 0;
     this.attackHasHit = false;
+    this.facing = this.player === 1 ? 1 : -1;
     this.cpuMove = 0;
     this.cpuNextDecision = 0;
     this.cpuQueuedAttack = "";
@@ -311,6 +324,13 @@ class Fighter {
     ctx.save();
     ctx.translate(this.x, this.y);
     if (this.facing < 0) ctx.scale(-1, 1);
+    if (this.action === "hit") {
+      ctx.shadowColor = "#fff";
+      ctx.shadowBlur = 20;
+    } else if (["attack", "heavy", "special"].includes(this.action)) {
+      ctx.shadowColor = this.info.color;
+      ctx.shadowBlur = 14;
+    }
     const bob = this.action === "idle" ? Math.sin(this.frameTime * 3) * 3 : 0;
     const scale = this.action === "hit" ? 2.35 : 2.5;
     ctx.drawImage(image, -image.width * scale / 2, -image.height * scale + bob, image.width * scale, image.height * scale);
@@ -421,7 +441,11 @@ function startMatch() {
   p2Wins = 0;
   winner = 0;
   roundOver = false;
+  roundOverTimer = 0;
   roundTime = 60;
+  paused = false;
+  hitEffects = [];
+  combatNotice = null;
   state = "fight";
   startBattleMusic();
   playSound("round", 0.7);
@@ -444,13 +468,58 @@ function drawFight() {
   if (arenaBg.complete) ctx.drawImage(arenaBg, 0, 0, 1280, 720);
   ctx.fillStyle = "rgba(0,0,0,.12)";
   ctx.fillRect(0, 0, 1280, 720);
+  for (const fighter of [p1, p2]) {
+    const height = Math.max(0, 480 - fighter.y);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0.18, 0.42 - height / 1500);
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.ellipse(fighter.x, 491, Math.max(20, 52 - height / 12), 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
   drawHealth();
   p1.draw();
   p2.draw();
 
+  for (const fighter of [p1, p2]) {
+    const label = fighter.player === 1 ? "P1" : soloMode ? "CPU" : "P2";
+    const color = fighter.info.color;
+    if (["attack", "heavy", "special"].includes(fighter.action) && fighter.attackBounds) {
+      const bounds = fighter.attackBounds;
+      ctx.save();
+      ctx.fillStyle = `${color}33`;
+      ctx.strokeStyle = `${color}bb`;
+      ctx.lineWidth = 2;
+      ctx.fillRect(bounds.x, bounds.y, bounds.w, bounds.h);
+      ctx.strokeRect(bounds.x, bounds.y, bounds.w, bounds.h);
+      ctx.restore();
+    }
+    roundRect(fighter.x - 31, fighter.y - 205, 62, 26, 8, "rgba(0,0,0,.7)", color);
+    text(label, fighter.x, fighter.y - 186, 16, color, "center");
+  }
+
+  hitEffects.forEach((effect) => {
+    const progress = 1 - effect.time / 0.72;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, effect.time / 0.72);
+    text(effect.label, effect.x, effect.y - progress * 35, 22, effect.color, "center");
+    ctx.restore();
+  });
+  if (combatNotice) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, combatNotice.time / 0.15);
+    roundRect(455, 135, 370, 45, 10, "rgba(0,0,0,.72)", combatNotice.color);
+    text(combatNotice.label, 640, 165, 20, combatNotice.color, "center");
+    ctx.restore();
+  }
+
   if (roundOver) {
     ctx.fillStyle = "rgba(0,0,0,.28)";
     ctx.fillRect(0, 0, 1280, 720);
+    const result = winner === -1 ? "DRAW!" :
+      `${winner === 1 ? "P1" : soloMode ? "CPU" : "P2"} WINS THE ROUND!`;
+    text(result, 640, 350, 42, "#ffd267", "center");
   }
   if (paused) {
     ctx.fillStyle = "rgba(0,0,0,.82)";
@@ -472,7 +541,9 @@ function drawGameOver() {
   ctx.fillStyle = "#0b0d14";
   ctx.fillRect(0, 0, 1280, 720);
   text("MATCH COMPLETE", 640, 180, 52, "#ffb83e", "center");
-  text(`PLAYER ${winner} WINS`, 640, 310, 48, "#fff", "center");
+  const result = winner === -1 ? "DRAW" :
+    `${soloMode && winner === 2 ? "CPU" : `PLAYER ${winner}`} WINS`;
+  text(result, 640, 310, 48, "#fff", "center");
   text("ENTER - REMATCH", 640, 430, 26, "#ffd267", "center");
   text("ESC - MAIN MENU", 640, 480, 24, "#bbb", "center");
 }
@@ -501,13 +572,47 @@ function drawSettings() {
 }
 
 function saveMatch() {
-  const history = JSON.parse(localStorage.getItem("fighterArenaHistory") || "[]");
-  history.unshift({ winner, mode: modes[modeIndex].name, date: new Date().toISOString() });
-  localStorage.setItem("fighterArenaHistory", JSON.stringify(history.slice(0, 20)));
+  try {
+    const history = JSON.parse(localStorage.getItem("fighterArenaHistory") || "[]");
+    if (!Array.isArray(history)) throw new TypeError("Match history must be an array");
+    history.unshift({ winner: winner > 0 ? winner : "DRAW", mode: modes[modeIndex].name, date: new Date().toISOString() });
+    localStorage.setItem("fighterArenaHistory", JSON.stringify(history.slice(0, 20)));
+  } catch (error) {
+    console.error("Could not save match history:", error);
+  }
 }
 
 function update(dt) {
+  hitEffects.forEach((effect) => { effect.time -= dt; });
+  hitEffects = hitEffects.filter((effect) => effect.time > 0);
+  if (combatNotice) {
+    combatNotice.time -= dt;
+    if (combatNotice.time <= 0) combatNotice = null;
+  }
   if (state !== "fight" || !p1 || !p2 || paused) return;
+
+  if (roundOver) {
+    roundOverTimer -= dt;
+    if (roundOverTimer > 0) return;
+    if (modes[modeIndex].type === "arcade" || modes[modeIndex].type === "solo") {
+      if (p1Wins >= 2 || p2Wins >= 2) {
+        saveMatch();
+        playSound("win", 0.8);
+        state = "gameover";
+      } else {
+        p1.reset();
+        p2.reset();
+        roundOver = false;
+        roundTime = 60;
+      }
+    } else {
+      saveMatch();
+      playSound("win", 0.8);
+      state = "gameover";
+    }
+    return;
+  }
+
   p1.update(dt);
   p2.update(dt);
 
@@ -516,43 +621,43 @@ function update(dt) {
   const hit = (attacker, defender) => {
     if (!intersects(attacker.attackBounds, defender.bounds)) return;
     const damage = attacker.action === "special" ? 22 : attacker.action === "heavy" ? 16 : 12;
-    defender.takeHit(attacker.x < defender.x, damage);
+    if (!defender.takeHit(attacker.x < defender.x, damage)) return;
     attacker.confirmAttackHit();
+    const attackerName = attacker.player === 1 ? "P1" : soloMode ? "CPU" : "P2";
+    const defenderName = defender.player === 1 ? "P1" : soloMode ? "CPU" : "P2";
+    const training = modes[modeIndex].type === "training";
+    combatNotice = {
+      label: `${attackerName} HIT ${defenderName}`,
+      color: attacker.info.color,
+      time: 0.75
+    };
+    hitEffects.push({
+      x: defender.x,
+      y: defender.y - 135,
+      label: training ? "NO DAMAGE" : `-${damage}`,
+      color: training ? "#ffd267" : "#fff",
+      time: 0.72
+    });
   };
   hit(p1, p2);
   hit(p2, p1);
 
-  if (roundOver) return;
   let winnerNow = 0;
   if (modes[modeIndex].type !== "training") {
     if (p1.health <= 0) winnerNow = 2;
     if (p2.health <= 0) winnerNow = 1;
     if (modes[modeIndex].type === "time" && roundTime <= 0)
-      winnerNow = p1.health === p2.health ? 0 : p1.health > p2.health ? 1 : 2;
+      winnerNow = p1.health === p2.health ? -1 : p1.health > p2.health ? 1 : 2;
   }
 
   if (winnerNow) {
     roundOver = true;
     winner = winnerNow;
     if (modes[modeIndex].type === "arcade" || modes[modeIndex].type === "solo") {
-      if (winner === 1) p1Wins++; else p2Wins++;
-      if (p1Wins >= 2 || p2Wins >= 2) {
-        saveMatch();
-        playSound("win", 0.8);
-        setTimeout(() => { state = "gameover"; }, 900);
-      } else {
-        setTimeout(() => {
-          p1.reset();
-          p2.reset();
-          roundOver = false;
-          roundTime = 60;
-        }, 1000);
-      }
-    } else {
-      saveMatch();
-      playSound("win", 0.8);
-      setTimeout(() => { state = "gameover"; }, 900);
+      if (winner === 1) p1Wins++;
+      else if (winner === 2) p2Wins++;
     }
+    roundOverTimer = modes[modeIndex].type === "arcade" || modes[modeIndex].type === "solo" ? 1 : 0.9;
   }
 }
 
@@ -572,13 +677,12 @@ function draw() {
 }
 
 function loop(now) {
-  if (now - lastTime < FIXED_FRAME_MS) {
-    requestAnimationFrame(loop);
-    return;
-  }
-  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  accumulator += Math.min((now - lastTime) / 1000, MAX_FRAME_DELTA);
   lastTime = now;
-  update(dt);
+  while (accumulator >= FIXED_STEP) {
+    update(FIXED_STEP);
+    accumulator -= FIXED_STEP;
+  }
   draw();
   requestAnimationFrame(loop);
 }
@@ -587,6 +691,7 @@ window.addEventListener("keydown", (event) => {
   keys.add(event.code);
   if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(event.code))
     event.preventDefault();
+  if (event.repeat) return;
   if (event.code === "KeyM") {
     mute = !mute;
     applyMusicVolume();
@@ -613,7 +718,6 @@ window.addEventListener("keydown", (event) => {
     if (event.code === "ArrowDown" || event.code === "KeyS") settingsIndex = (settingsIndex + 1) % 3;
     if (settingsIndex === 0 && (event.code === "KeyA" || event.code === "ArrowLeft")) volume = Math.max(0, volume - 5);
     if (settingsIndex === 0 && (event.code === "KeyD" || event.code === "ArrowRight")) volume = Math.min(100, volume + 5);
-    if (settingsIndex === 0 && event.code === "KeyM") mute = !mute;
     applyMusicVolume();
     if (event.code === "Enter" && settingsIndex === 2) {
       state = "menu";
@@ -683,5 +787,6 @@ window.addEventListener("keydown", (event) => {
 });
 
 window.addEventListener("keyup", (event) => keys.delete(event.code));
+window.addEventListener("blur", () => keys.clear());
 startMenuMusic();
 requestAnimationFrame(loop);
